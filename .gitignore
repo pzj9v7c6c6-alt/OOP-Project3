@@ -1,0 +1,28 @@
+
+# Visual Studio folders
+.vs/
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+ipch/
+
+# Build files
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.pch
+*.idb
+*.tlog
+
+# User-specific files
+*.suo
+*.user
+*.sln.docstates
+
+# Temporary files
+*.tmp
+*.log
