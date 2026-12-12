@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>XoServer</AssemblyName>
+    <RootNamespace>XoWeb</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- The native game engine sits next to the server, so .NET finds it at run time. -->
+  <ItemGroup>
+    <None Include="GameEngine.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('GameEngine.dll')" />
+    <None Include="libGameEngine.so" CopyToOutputDirectory="PreserveNewest" Condition="Exists('libGameEngine.so')" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Board Game Suite</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cinzel:wght@500;700&family=Exo+2:wght@400;600;800&family=Inter:wght@400;600;800&family=Orbitron:wght@500;700;900&family=Press+Start+2P&family=Rajdhani:wght@400;600;700&family=Rubik:wght@400;600&family=Russo+One&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="theme.css" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%238b5cf6'/><text x='50' y='68' font-size='52' font-family='Segoe UI' font-weight='bold' fill='white' text-anchor='middle'>XO</text></svg>" />
+</head>
+<body>
+
+<div class="ambient ambient-a"></div>
+<div class="ambient ambient-b"></div>
+<canvas id="fx" class="fx"></canvas>
+
+<!-- ============================================================ LOBBY -->
+<main id="lobby" class="screen">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">XO</div>
+      <div class="brand-text">
+        <h1>Board Game Suite</h1>
+        <p id="brand-line">One engine, play with a friend anywhere.</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-theme" class="btn btn-quiet">
+        <svg viewBox="0 0 24 24" class="ico"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.7 1.8-1.6 0-.9-.6-1.4-.6-2.2 0-.8.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.8-4-8.7-9-8.7z"/><circle cx="7.5" cy="11.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="8.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+        <span class="theme-dot"></span> Themes
+      </button>
+      <button id="btn-settings" class="btn btn-quiet">
+        <svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        Settings
+      </button>
+      <button id="btn-sound" class="btn btn-quiet">Sound on</button>
+      <div class="user-chip"><span id="chip-name">You</span></div>
+    </div>
+  </header>
+
+  <section class="lobby-grid">
+    <div class="games-panel">
+      <div class="section-head">
+        <h2>Choose your game</h2>
+        <span class="count" id="game-count"></span>
+      </div>
+      <div id="game-grid" class="game-grid"></div>
+      <div id="loading" class="loading"><span class="spinner"></span> Connecting to the engine...</div>
+    </div>
+
+    <aside class="side-panel">
+      <label class="field">
+        <span>Your name</span>
+        <input id="name-input" maxlength="18" placeholder="Type your name" autocomplete="off" spellcheck="false" />
+      </label>
+
+      <div class="segmented" id="mode-seg">
+        <button class="on" data-mode="friend">With a friend</button>
+        <button data-mode="random">Vs computer</button>
+        <button data-mode="smart">Vs Smart AI</button>
+      </div>
+      <p class="hint" id="mode-hint">Pick a game to open a room, then send the link to your friend.</p>
+
+      <div class="divider"></div>
+
+      <label class="field">
+        <span>Join with a code</span>
+        <input id="code-input" maxlength="5" placeholder="ABC12" autocomplete="off" spellcheck="false" />
+      </label>
+      <button id="join-btn" class="btn btn-ghost">Join room</button>
+    </aside>
+  </section>
+</main>
+
+<!-- ============================================================= ROOM -->
+<main id="room" class="screen hidden">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo small">XO</div>
+      <div class="brand-text">
+        <h1 id="room-title">Game</h1>
+        <p id="room-tagline"></p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="voice-btn" class="btn btn-quiet" title="Talk to your friend while you play">
+        <svg viewBox="0 0 24 24" class="ico"><path d="M12 3.5a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0v-6a3 3 0 0 1 3-3z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v2.5"/></svg>
+        <span id="voice-label">Mic off</span>
+      </button>
+      <button id="btn-settings-room" class="btn btn-quiet">Settings</button>
+      <button id="copy-btn" class="btn btn-quiet">Copy link</button>
+      <button id="leave-btn" class="btn btn-quiet">Leave</button>
+    </div>
+  </header>
+
+  <section class="table">
+    <article class="player-card" id="card-x">
+      <div class="player-mark"><svg viewBox="0 0 100 100" class="mark-x"><path d="M22 22 L78 78"/><path d="M78 22 L22 78"/></svg></div>
+      <div class="player-name">Waiting...</div>
+      <div class="player-score"><b>0</b><span>wins</span></div>
+      <div class="player-turn">waiting</div>
+    </article>
+
+    <div class="stage">
+      <div class="room-strip">
+        Room <b id="room-code">-----</b>
+      </div>
+      <div id="voice-status" class="voice-status hidden"></div>
+      <div class="board-shell">
+        <div id="board" class="board"></div>
+      </div>
+      <div id="letters" class="letters hidden"></div>
+      <div id="status" class="status">Connecting...</div>
+      <div class="stage-actions">
+        <button id="restart-btn" class="btn btn-primary hidden">Play again</button>
+      </div>
+    </div>
+
+    <article class="player-card" id="card-o">
+      <div class="player-mark"><svg viewBox="0 0 100 100" class="mark-o"><circle cx="50" cy="50" r="29"/></svg></div>
+      <div class="player-name">Waiting...</div>
+      <div class="player-score"><b>0</b><span>wins</span></div>
+      <div class="player-turn">waiting</div>
+    </article>
+  </section>
+  <audio id="voice-audio" autoplay playsinline></audio>
+</main>
+
+<!-- ========================================================= SETTINGS -->
+<!-- ============================================================ THEMES -->
+<main id="themes" class="screen hidden">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo small">XO</div>
+      <div class="brand-text">
+        <h1>Themes</h1>
+        <p>One click changes the whole world. Your board keeps its own colours.</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="theme-close" class="btn btn-primary">Done</button>
+    </div>
+  </header>
+
+  <div id="theme-gallery-view">
+    <div class="theme-grid" id="theme-grid"></div>
+    <div id="theme-saved" class="saved-list"></div>
+  </div>
+
+  <div id="theme-custom-view" class="hidden">
+    <section class="custom-wrap">
+      <div class="custom-fields">
+        <div class="custom-row wide"><label>Theme name</label><input type="text" id="custom-name" maxlength="32" /></div>
+        <div class="custom-row"><label>Background</label><input type="color" id="custom-bg" /></div>
+        <div class="custom-row"><label>Card / board cell</label><input type="color" id="custom-card" /></div>
+        <div class="custom-row"><label>Primary accent</label><input type="color" id="custom-accent" /></div>
+        <div class="custom-row"><label>Secondary accent</label><input type="color" id="custom-accent2" /></div>
+        <div class="custom-row"><label>Highlight</label><input type="color" id="custom-accent3" /></div>
+        <div class="custom-row"><label>Text</label><input type="color" id="custom-text" /></div>
+        <div class="custom-row"><label>Heading font</label><select id="custom-head"></select></div>
+        <div class="custom-row"><label>Body font</label><select id="custom-ui"></select></div>
+        <div class="custom-row"><label>Border style</label>
+          <select id="custom-border">
+            <option value="solid">Solid</option>
+            <option value="dashed">Dashed</option>
+            <option value="dotted">Dotted</option>
+            <option value="double">Double</option>
+            <option value="none">None</option>
+          </select>
+        </div>
+        <div class="custom-row"><label>Glow strength</label><input type="range" id="custom-glow" min="0" max="2" step="0.1" value="1" /></div>
+        <div class="custom-row"><label>Animation speed</label><input type="range" id="custom-anim" min="0" max="2" step="0.1" value="1" /></div>
+        <div class="theme-actions">
+          <button id="custom-save" class="btn btn-primary">Save and apply</button>
+          <button id="custom-back" class="btn btn-ghost">Back to gallery</button>
+          <button id="custom-random" class="btn btn-quiet">Surprise me</button>
+        </div>
+      </div>
+
+      <div class="custom-preview" id="custom-preview">
+        <div class="cp-top"><span class="cp-dot">XO</span><b class="cp-title">Live preview</b></div>
+        <div class="cp-body">
+          <div class="cp-board">
+            <div class="cp-cell">X</div><div class="cp-cell"></div><div class="cp-cell"></div>
+            <div class="cp-cell"></div><div class="cp-cell">O</div><div class="cp-cell"></div>
+            <div class="cp-cell"></div><div class="cp-cell"></div><div class="cp-cell"></div>
+          </div>
+        </div>
+        <div class="cp-card"><b>Player</b> &nbsp; 2 wins &nbsp; your turn</div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<main id="settings" class="screen hidden">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo small">XO</div>
+      <div class="brand-text">
+        <h1>Settings</h1>
+        <p>Every change lands on the board on the right, straight away.</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="reset-btn" class="btn btn-quiet">Reset to default</button>
+      <button id="settings-close" class="btn btn-primary">Done</button>
+    </div>
+  </header>
+
+  <section class="settings-grid">
+    <div class="settings-controls">
+
+      <section class="group">
+        <h3>Presets</h3>
+        <div class="preset-row" id="presets"></div>
+      </section>
+
+      <section class="group">
+        <h3>Board</h3>
+        <label class="row"><span>Cell colour</span><input type="color" data-set="cellColor" /></label>
+        <label class="row"><span>Board colour</span><input type="color" data-set="boardColor" /></label>
+        <label class="row"><span>Grid lines</span><input type="color" data-set="lineColor" /></label>
+        <label class="row"><span>Board text</span><input type="color" data-set="glyphColor" /></label>
+        <label class="row"><span>Line thickness</span><input type="range" min="0" max="6" step="1" data-set="lineWidth" /><b class="val"></b></label>
+        <label class="row"><span>Corner radius</span><input type="range" min="0" max="28" step="1" data-set="radius" /><b class="val"></b></label>
+        <label class="row"><span>Cell spacing</span><input type="range" min="0" max="18" step="1" data-set="gap" /><b class="val"></b></label>
+        <label class="row"><span>Hover effect</span>
+          <select data-set="hover"><option value="glow">Glow</option><option value="lift">Lift</option><option value="none">None</option></select>
+        </label>
+      </section>
+
+      <section class="group">
+        <h3>X mark</h3>
+        <label class="row"><span>Colour</span><input type="color" data-set="xColor" /></label>
+        <label class="row"><span>Size</span><input type="range" min="40" max="100" step="2" data-set="xSize" /><b class="val"></b></label>
+        <label class="row"><span>Stroke</span><input type="range" min="4" max="22" step="1" data-set="xStroke" /><b class="val"></b></label>
+        <label class="row"><span>Glow</span><input type="range" min="0" max="40" step="2" data-set="xGlow" /><b class="val"></b></label>
+        <label class="row"><span>Animation</span>
+          <select data-set="xAnim"><option value="pop">Pop</option><option value="drop">Drop</option><option value="flip">Flip</option><option value="none">None</option></select>
+        </label>
+      </section>
+
+      <section class="group">
+        <h3>O mark</h3>
+        <label class="row"><span>Colour</span><input type="color" data-set="oColor" /></label>
+        <label class="row"><span>Size</span><input type="range" min="40" max="100" step="2" data-set="oSize" /><b class="val"></b></label>
+        <label class="row"><span>Stroke</span><input type="range" min="4" max="22" step="1" data-set="oStroke" /><b class="val"></b></label>
+        <label class="row"><span>Glow</span><input type="range" min="0" max="40" step="2" data-set="oGlow" /><b class="val"></b></label>
+        <label class="row"><span>Animation</span>
+          <select data-set="oAnim"><option value="pop">Pop</option><option value="drop">Drop</option><option value="flip">Flip</option><option value="none">None</option></select>
+        </label>
+      </section>
+
+      <section class="group">
+        <h3>Text</h3>
+        <label class="row"><span>Font</span>
+          <select data-set="font">
+            <option value='"Segoe UI", system-ui, sans-serif'>Segoe UI</option>
+            <option value='Georgia, serif'>Georgia</option>
+            <option value='"Trebuchet MS", sans-serif'>Trebuchet</option>
+            <option value='"Courier New", monospace'>Courier</option>
+            <option value='Verdana, sans-serif'>Verdana</option>
+          </select>
+        </label>
+        <label class="row"><span>Text size</span><input type="range" min="12" max="20" step="1" data-set="fontSize" /><b class="val"></b></label>
+        <label class="row"><span>Interface text</span><input type="color" data-set="textColor" /></label>
+        <label class="row"><span>Player names</span><input type="color" data-set="nameColor" /></label>
+        <label class="row"><span>Score colour</span><input type="color" data-set="scoreColor" /></label>
+      </section>
+
+      <section class="group">
+        <h3>Sound</h3>
+        <label class="row"><span>Effects</span>
+          <select data-set="sound"><option value="on">On</option><option value="off">Off</option></select>
+        </label>
+        <label class="row"><span>Volume</span><input type="range" min="0" max="100" step="5" data-set="volume" /><b class="val"></b></label>
+        <button id="test-sound" class="btn btn-ghost wide">Play a test sound</button>
+      </section>
+
+    </div>
+
+    <aside class="settings-preview">
+      <div class="preview-head">
+        <span>Live preview</span>
+        <b>updates as you edit</b>
+      </div>
+      <div id="preview" class="preview"></div>
+    </aside>
+  </section>
+</main>
+
+<!-- ========================================================== VICTORY -->
+<div id="victory" class="victory hidden">
+  <div class="victory-card">
+    <div class="victory-crown">🏆</div>
+    <div class="victory-name" id="victory-name">WINNER</div>
+    <div class="victory-sub" id="victory-sub">wins</div>
+    <div class="victory-actions">
+      <button id="victory-again" class="btn btn-primary">Play again</button>
+      <button id="victory-leave" class="btn btn-ghost">Leave room</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<div id="theme-wipe"></div>
+
+<script src="signalr.min.js"></script>
+<script src="app.js"></script>
+<script src="theme.js"></script>
+</body>
+</html>
