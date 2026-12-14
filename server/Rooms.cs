@@ -27,6 +27,10 @@ public sealed class Room
     public Player X { get; } = new() { Symbol = 'X' };
     public Player O { get; } = new() { Symbol = 'O' };
 
+    /// <summary>People watching this game. They can talk, but they cannot move.</summary>
+    public ConcurrentDictionary<string, string> Watchers { get; } = new(StringComparer.Ordinal);
+    public const int MaxWatchers = 4;
+
     /// <summary>The engine is single threaded per game, so every call takes this.</summary>
     public readonly object Sync = new();
 
@@ -46,7 +50,18 @@ public sealed class Room
         return null;
     }
 
-    public bool IsEmpty => !X.Connected && !O.Connected;
+    public bool IsWatcher(string connectionId) => Watchers.ContainsKey(connectionId);
+
+    public bool AddWatcher(string connectionId, string name)
+    {
+        if (Watchers.Count >= MaxWatchers) return false;
+        Watchers[connectionId] = name;
+        return true;
+    }
+
+    public bool RemoveWatcher(string connectionId) => Watchers.TryRemove(connectionId, out _);
+
+    public bool IsEmpty => !X.Connected && !O.Connected && Watchers.IsEmpty;
 }
 
 public sealed class RoomManager

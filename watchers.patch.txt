@@ -1,0 +1,747 @@
+diff --git a/server/GameHub.cs b/server/GameHub.cs
+index 884b455..66c30ba 100644
+--- a/server/GameHub.cs
++++ b/server/GameHub.cs
+@@ -9,7 +9,7 @@ public sealed record PlayerView(string Name, char Symbol, bool Connected);
+ public sealed record RoomView(
+     string Code, int GameId, string GameName, string Tagline,
+     string Input, string Symbols, bool TokenMove, bool VsComputer,
+-    PlayerView? X, PlayerView? O, JsonElement State);
++    PlayerView? X, PlayerView? O, int Watchers, JsonElement State);
+ 
+ public sealed class GameHub : Hub
+ {
+@@ -31,13 +31,66 @@ public sealed class GameHub : Hub
+         var room = _rooms.ForConnection(Context.ConnectionId);
+         if (room is null) return;
+ 
++        if (room.PlayerFor(Context.ConnectionId) is null && !room.IsWatcher(Context.ConnectionId)) return;
++
++        // the payload names its target, so a small voice mesh needs no routing table
++        await Clients.OthersInGroup(room.Code).SendAsync("voice-signal", payload);
++    }
++
++    /// <summary>A person on the bench asks a player for their seat.</summary>
++    public async Task AskSeat(string symbol)
++    {
++        var room = _rooms.ForConnection(Context.ConnectionId);
++        if (room is null || !room.IsWatcher(Context.ConnectionId)) return;
++
++        var seat = room.PlayerAt(symbol == "O" ? 'O' : 'X');
++        if (seat?.ConnectionId is null) return;
++
++        var name = room.Watchers.TryGetValue(Context.ConnectionId, out var n) ? n : "A watcher";
++        await Clients.Client(seat.ConnectionId).SendAsync("seat-request", Context.ConnectionId, name);
++    }
++
++    /// <summary>The player hands the seat over. The two people trade places.</summary>
++    public async Task AnswerSeat(string watcherId, bool accept)
++    {
++        var room = _rooms.ForConnection(Context.ConnectionId);
++        if (room is null) return;
++
+         var me = room.PlayerFor(Context.ConnectionId);
+         if (me is null) return;
++        if (!room.Watchers.TryRemove(watcherId, out var watcherName)) return;
+ 
+-        var other = me.Symbol == 'X' ? room.O : room.X;
+-        if (other.ConnectionId is null) return;
++        if (!accept)
++        {
++            await Clients.Client(watcherId).SendAsync("seat-answer", false, "");
++            return;
++        }
++
++        var symbol = me.Symbol;
++        var myName = me.Name;
++        room.Watchers[Context.ConnectionId] = myName;   // the player takes the bench
++        me.ConnectionId = watcherId;
++        me.Name = watcherName;
++
++        await Clients.Client(watcherId).SendAsync("role", symbol.ToString(), myName);
++        await Clients.Client(Context.ConnectionId).SendAsync("role", "S", watcherName);
++        await Broadcast(room);
++    }
++
++    /// <summary>An emoji that floats up the screen for everyone in the room.</summary>
++    public async Task React(string emoji)
++    {
++        var room = _rooms.ForConnection(Context.ConnectionId);
++        if (room is null) return;
++
++        var name = room.PlayerFor(Context.ConnectionId)?.Name;
++        if (string.IsNullOrEmpty(name) && room.Watchers.TryGetValue(Context.ConnectionId, out var watcher)) name = watcher;
++        if (string.IsNullOrEmpty(name)) return;
++
++        var clean = (emoji ?? "").Trim();
++        if (clean.Length == 0 || clean.Length > 8) return;
+ 
+-        await Clients.Client(other.ConnectionId).SendAsync("voice-signal", payload);
++        await Clients.Group(room.Code).SendAsync("reaction", name, clean);
+     }
+ 
+     public async Task CreateRoom(int gameId, string playerName, int opponent)
+@@ -81,7 +134,16 @@ public sealed class GameHub : Hub
+         var seat = room.FreeSeat();
+         if (seat is null)
+         {
+-            await Clients.Caller.SendAsync("error", "That room is full.");
++            if (!room.AddWatcher(Context.ConnectionId, Clean(playerName, "Watcher")))
++            {
++                await Clients.Caller.SendAsync("error", "This room is full, even the seats on the bench.");
++                return;
++            }
++
++            _rooms.Remember(Context.ConnectionId, room.Code);
++            await Groups.AddToGroupAsync(Context.ConnectionId, room.Code);
++            await Clients.Caller.SendAsync("welcome", room.Code, "S");
++            await Broadcast(room);
+             return;
+         }
+ 
+@@ -133,6 +195,7 @@ public sealed class GameHub : Hub
+     {
+         var room = _rooms.ForConnection(Context.ConnectionId);
+         if (room is null) return;
++        if (room.PlayerFor(Context.ConnectionId) is null) return;
+ 
+         lock (room.Sync)
+         {
+@@ -153,6 +216,7 @@ public sealed class GameHub : Hub
+ 
+         var me = room.PlayerFor(Context.ConnectionId);
+         if (me is not null) me.ConnectionId = null;
++        room.RemoveWatcher(Context.ConnectionId);
+ 
+         if (room.IsEmpty) _rooms.Drop(room);
+         else await Broadcast(room);
+@@ -165,6 +229,7 @@ public sealed class GameHub : Hub
+         {
+             var me = room.PlayerFor(Context.ConnectionId);
+             if (me is not null) me.ConnectionId = null;
++            room.RemoveWatcher(Context.ConnectionId);
+             _rooms.Forget(Context.ConnectionId);
+ 
+             if (room.IsEmpty) _rooms.Drop(room);
+@@ -197,6 +262,7 @@ public sealed class GameHub : Hub
+             room.O.Connected ? new PlayerView(room.O.Name, 'O', true)
+                 : room.VsComputer ? new PlayerView(room.Opponent == 2 ? "Smart AI" : "Computer", 'O', true)
+                 : null,
++            room.Watchers.Count,
+             JsonDocument.Parse(Engine.State(room.Handle)).RootElement.Clone());
+ 
+         return Clients.Group(room.Code).SendAsync("room", view);
+diff --git a/server/Rooms.cs b/server/Rooms.cs
+index 4017d1a..f8b1f54 100644
+--- a/server/Rooms.cs
++++ b/server/Rooms.cs
+@@ -27,6 +27,10 @@ public sealed class Room
+     public Player X { get; } = new() { Symbol = 'X' };
+     public Player O { get; } = new() { Symbol = 'O' };
+ 
++    /// <summary>People watching this game. They can talk, but they cannot move.</summary>
++    public ConcurrentDictionary<string, string> Watchers { get; } = new(StringComparer.Ordinal);
++    public const int MaxWatchers = 4;
++
+     /// <summary>The engine is single threaded per game, so every call takes this.</summary>
+     public readonly object Sync = new();
+ 
+@@ -46,7 +50,18 @@ public sealed class Room
+         return null;
+     }
+ 
+-    public bool IsEmpty => !X.Connected && !O.Connected;
++    public bool IsWatcher(string connectionId) => Watchers.ContainsKey(connectionId);
++
++    public bool AddWatcher(string connectionId, string name)
++    {
++        if (Watchers.Count >= MaxWatchers) return false;
++        Watchers[connectionId] = name;
++        return true;
++    }
++
++    public bool RemoveWatcher(string connectionId) => Watchers.TryRemove(connectionId, out _);
++
++    public bool IsEmpty => !X.Connected && !O.Connected && Watchers.IsEmpty;
+ }
+ 
+ public sealed class RoomManager
+diff --git a/server/wwwroot/app.js b/server/wwwroot/app.js
+index e61863c..be5a388 100644
+--- a/server/wwwroot/app.js
++++ b/server/wwwroot/app.js
+@@ -17,6 +17,7 @@ const app = {
+   selected: null,    // [row, col] for token games
+   scores: { X: 0, O: 0 },
+   finished: false,
++  watching: false,   // a third person in the room: sees and talks, never moves
+ };
+ 
+ /* ================================================================ settings */
+@@ -546,6 +547,7 @@ function showLobby() {
+   app.room = null;
+   app.code = null;
+   app.me = null;
++  app.watching = false;
+   app.letter = null;
+   app.selected = null;
+   app.prevMatrix = [];
+@@ -557,6 +559,24 @@ function renderRoom(view) {
+   app.room = view;
+   const state = view.state;
+ 
++  const room = $('room');
++  if (room) room.classList.toggle('watching', !!app.watching);
++  const badge = $('watch-badge');
++  if (badge) badge.classList.toggle('hidden', !app.watching);
++  const askSeat = $('ask-seat');
++  if (askSeat) askSeat.classList.toggle('hidden', !app.watching);
++  if (!app.watching) {
++    pendingSeatRequest = null;
++    const prompt = $('seat-prompt');
++    if (prompt) prompt.classList.add('hidden');
++  }
++  const watchers = $('watchers-count');
++  if (watchers) {
++    const count = view.watchers || 0;
++    watchers.textContent = count ? (count === 1 ? '1 watching' : count + ' watching') : '';
++    watchers.classList.toggle('hidden', count === 0);
++  }
++
+   $('room-title').textContent = view.gameName;
+   $('room-tagline').textContent = view.tagline;
+   $('room-code').textContent = view.code;
+@@ -789,6 +809,7 @@ const connection = new signalR.HubConnectionBuilder()
+ connection.on('welcome', (code, symbol) => {
+   app.code = code;
+   app.me = symbol;
++  app.watching = symbol === 'S';
+   app.scores = { X: 0, O: 0 };
+   app.finished = false;
+   hideVictory();
+@@ -839,37 +860,32 @@ function countMarks(state) {
+ 
+ 
+ /* =================================================================== voice */
++// Everyone in the room can talk: two players and up to four people watching.
++// Each pair negotiates its own connection; the lower id always makes the offer,
++// so two people never offer at the same time.
+ 
+ const voice = {
+-  pc: null,
+   stream: null,
+   on: false,
+   myId: null,
+-  peerId: null,
+-  peerReady: false,
+-  pendingIce: [],
++  peers: new Map(),
+ };
+ window.__voice = voice;
+ 
+-
+-async function pcIceType() {
+-  const pc = voice.pc;
+-  if (!pc) return '';
+-  try {
+-    const stats = await pc.getStats();
+-    let pair = null;
+-    stats.forEach((report) => {
+-      if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
+-    });
+-    if (!pair) stats.forEach((report) => { if (report.type === 'candidate-pair' && report.selected) pair = report; });
+-    if (!pair) return '';
+-    const local = stats.get(pair.localCandidateId);
+-    return local && local.candidateType ? local.candidateType : '';
+-  } catch (error) { return ''; }
+-}
++const VOICE_ICE = {
++  iceServers: [
++    { urls: 'stun:stun.l.google.com:19302' },
++    { urls: 'stun:stun1.l.google.com:19302' },
++    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
++    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
++    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
++  ],
++  iceCandidatePoolSize: 4,
++};
+ 
+ function voiceStatus(text, tone) {
+   const el = $('voice-status');
++  if (!el) return;
+   if (!text) { el.classList.add('hidden'); el.textContent = ''; return; }
+   el.classList.remove('hidden');
+   el.textContent = text;
+@@ -879,26 +895,20 @@ function voiceStatus(text, tone) {
+ function voiceUpdate() {
+   const button = $('voice-btn');
+   const label = $('voice-label');
+-  if (!button) return;
+-  const state = voice.pc ? voice.pc.connectionState : 'new';
++  if (!button || !label) return;
+   button.classList.toggle('voice-on', voice.on);
+-  if (!voice.on) {
+-    label.textContent = 'Mic off';
+-    voiceStatus('');
+-    return;
+-  }
+-  if (state === 'connected') {
++  if (!voice.on) { label.textContent = 'Mic off'; voiceStatus(''); return; }
++  let connected = 0;
++  voice.peers.forEach((entry) => { if (entry.pc.connectionState === 'connected') connected += 1; });
++  if (connected > 0) {
+     label.textContent = 'Mic on';
+-    voiceStatus('Voice connected', 'ok');
++    voiceStatus(connected > 1 ? 'Voice connected (' + connected + ')' : 'Voice connected', 'ok');
+     return;
+   }
+   label.textContent = 'Mic on...';
+-  if (!voice.peerReady) {
+-    voiceStatus('Waiting for your friend to turn their mic on');
+-    return;
+-  }
+-  const ice = pcIceType();
+-  voiceStatus('Connecting the voice...' + (ice ? ' (' + ice + ')' : ''));
++  voiceStatus(voice.peers.size
++    ? 'Connecting the voice...'
++    : 'Waiting for someone else to turn their mic on');
+ }
+ 
+ function voiceSend(payload) {
+@@ -907,26 +917,34 @@ function voiceSend(payload) {
+   connection.invoke('VoiceSignal', JSON.stringify(payload)).catch(() => {});
+ }
+ 
+-function voiceEnsurePeer() {
+-  if (voice.pc) return voice.pc;
+-  const pc = new RTCPeerConnection({
+-    iceServers: [
+-      { urls: 'stun:stun.l.google.com:19302' },
+-      { urls: 'stun:stun1.l.google.com:19302' },
+-      // a relay for the networks that refuse a direct path (mobile data, strict routers)
+-      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+-      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+-    ],
+-    iceCandidatePoolSize: 4,
+-  });
++function voiceSendTo(to, payload) { payload.to = to; voiceSend(payload); }
++
++function voiceAudioFor(id) {
++  let audio = document.getElementById('voice-audio-' + id);
++  if (!audio) {
++    audio = document.createElement('audio');
++    audio.id = 'voice-audio-' + id;
++    audio.autoplay = true;
++    audio.setAttribute('playsinline', '');
++    audio.className = 'voice-audio';
++    document.body.appendChild(audio);
++  }
++  return audio;
++}
++
++function voicePeer(id) {
++  const existing = voice.peers.get(id);
++  if (existing) return existing.pc;
++
++  const pc = new RTCPeerConnection(VOICE_ICE);
++  const entry = { pc, pending: [] };
++  voice.peers.set(id, entry);
+ 
+   pc.onicecandidate = (event) => {
+-    if (event.candidate) voiceSend({ type: 'ice', candidate: event.candidate });
++    if (event.candidate) voiceSendTo(id, { type: 'ice', candidate: event.candidate });
+   };
+   pc.ontrack = (event) => {
+-    const audio = $('voice-audio');
+-    if (!audio) return;
++    const audio = voiceAudioFor(id);
+     const stream = event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
+     if (audio.srcObject !== stream) audio.srcObject = stream;
+     audio.muted = false;
+@@ -935,56 +953,43 @@ function voiceEnsurePeer() {
+     voiceUpdate();
+   };
+   pc.onconnectionstatechange = () => {
++    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') voiceDropPeer(id);
+     voiceUpdate();
+-    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+-      if (voice.on) {
+-        pc.close();
+-        voice.pc = null;
+-        voice.peerReady = false;
+-        voice.pendingIce = [];
+-        voiceSend({ type: 'ready' });
+-      }
+-      voiceUpdate();
+-    }
+   };
+ 
+-  voice.pc = pc;
+-  voiceAttachMic();
++  if (voice.stream) {
++    for (const track of voice.stream.getTracks()) {
++      if (track.kind === 'audio') pc.addTrack(track, voice.stream);
++    }
++  }
+   return pc;
+ }
+ 
+-// the microphone can arrive after the connection was made, so never assume
+-function voiceAttachMic() {
+-  const pc = voice.pc;
+-  if (!pc || !voice.stream) return;
+-  const senders = pc.getSenders().filter((s) => s.track && s.track.kind === 'audio');
+-  for (const track of voice.stream.getTracks()) {
+-    if (track.kind !== 'audio') continue;
+-    if (senders.some((s) => s.track === track)) continue;
+-    pc.addTrack(track, voice.stream);
+-  }
++function voiceDropPeer(id) {
++  const entry = voice.peers.get(id);
++  if (!entry) return;
++  try { entry.pc.close(); } catch (error) { /* already gone */ }
++  voice.peers.delete(id);
++  const audio = document.getElementById('voice-audio-' + id);
++  if (audio) { audio.srcObject = null; audio.remove(); }
++  voiceUpdate();
+ }
+ 
+-async function voiceFlushIce() {
+-  const queued = voice.pendingIce.splice(0);
++async function voiceFlush(id) {
++  const entry = voice.peers.get(id);
++  if (!entry || !entry.pc.remoteDescription) return;
++  const queued = entry.pending.splice(0);
+   for (const candidate of queued) {
+-    try { await voice.pc.addIceCandidate(candidate); } catch { /* a stale candidate is harmless */ }
++    try { await entry.pc.addIceCandidate(candidate); } catch (error) { /* stale is harmless */ }
+   }
+ }
+ 
+-async function voiceOffer() {
+-  const pc = voiceEnsurePeer();
+-  voiceAttachMic();
++async function voiceOfferTo(id) {
++  const pc = voicePeer(id);
+   if (pc.signalingState !== 'stable') return;
+   const offer = await pc.createOffer();
+   await pc.setLocalDescription(offer);
+-  voiceSend({ type: 'offer', sdp: pc.localDescription });
+-}
+-
+-function voiceMaybeOffer() {
+-  if (!voice.on || !voice.peerReady || !voice.peerId) return;
+-  if (voice.myId >= voice.peerId) return;
+-  voiceOffer().catch(() => {});
++  voiceSendTo(id, { type: 'offer', sdp: pc.localDescription });
+ }
+ 
+ async function voiceStart() {
+@@ -996,7 +1001,6 @@ async function voiceStart() {
+     toast('The microphone needs the https link that run.bat prints.');
+     return;
+   }
+-
+   try {
+     voice.stream = await navigator.mediaDevices.getUserMedia({
+       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+@@ -1007,28 +1011,22 @@ async function voiceStart() {
+       : 'Could not open the microphone.');
+     return;
+   }
+-
+   voice.on = true;
+-  voiceEnsurePeer();
+   voiceSend({ type: 'ready' });
+   voiceUpdate();
+-  voiceMaybeOffer();
+ }
+ 
+-function voiceStop(tellPeer = true) {
+-  if (tellPeer && voice.on) voiceSend({ type: 'bye' });
+-  if (voice.pc) { voice.pc.close(); voice.pc = null; }
++function voiceStop(tellOthers) {
++  if (tellOthers !== false && voice.on) voiceSend({ type: 'bye' });
++  Array.from(voice.peers.keys()).forEach((id) => voiceDropPeer(id));
+   if (voice.stream) { voice.stream.getTracks().forEach((track) => track.stop()); voice.stream = null; }
+-  const audio = $('voice-audio');
+-  if (audio) audio.srcObject = null;
+   voice.on = false;
+-  voice.peerReady = false;
+-  voice.pendingIce = [];
+   voiceUpdate();
+ }
+ 
+ function voiceToggle() {
+-  $('voice-btn').classList.remove('pulse');
++  const button = $('voice-btn');
++  if (button) button.classList.remove('pulse');
+   if (voice.on) voiceStop();
+   else voiceStart();
+ }
+@@ -1037,55 +1035,48 @@ connection.on('voice-id', (id) => { voice.myId = id; });
+ 
+ connection.on('voice-signal', async (raw) => {
+   let message;
+-  try { message = JSON.parse(raw); } catch { return; }
+-  if (!message || !message.type) return;
+-  if (message.from) voice.peerId = message.from;
+-
+-  if (message.type === 'bye') {
+-    voice.peerReady = false;
+-    if (voice.pc) { voice.pc.close(); voice.pc = null; }
+-    const audio = $('voice-audio');
+-    if (audio) audio.srcObject = null;
+-    if (voice.on) voiceEnsurePeer();
+-    voiceUpdate();
+-    return;
+-  }
++  try { message = JSON.parse(raw); } catch (error) { return; }
++  if (!message || !message.type || !message.from) return;
++  if (message.to && message.to !== voice.myId) return;
++
++  const from = message.from;
++
++  if (message.type === 'bye') { voiceDropPeer(from); return; }
+ 
+   if (!voice.on) {
+     if (message.type === 'ready' || message.type === 'offer') {
+-      $('voice-btn').classList.add('pulse');
+-      toast('Your friend opened the mic. Press the mic to talk back.');
++      const button = $('voice-btn');
++      if (button) button.classList.add('pulse');
++      toast('Someone opened the mic. Press the mic to talk with them.');
+     }
+     return;
+   }
+ 
+   try {
+     if (message.type === 'ready') {
+-      // answer with a ready-ack so the other side learns my mic is on too,
+-      // whichever of us pressed first
+-      voice.peerReady = true;
+-      voiceSend({ type: 'ready-ack' });
+-      voiceMaybeOffer();
++      voicePeer(from);
++      voiceSendTo(from, { type: 'ready-ack' });
++      if (voice.myId < from) await voiceOfferTo(from);
+     } else if (message.type === 'ready-ack') {
+-      voice.peerReady = true;
+-      voiceMaybeOffer();
++      voicePeer(from);
++      if (voice.myId < from) await voiceOfferTo(from);
+     } else if (message.type === 'offer') {
+-      voice.peerReady = true;
+-      const pc = voiceEnsurePeer();
++      const pc = voicePeer(from);
+       await pc.setRemoteDescription(message.sdp);
+-      await voiceFlushIce();
++      await voiceFlush(from);
+       const answer = await pc.createAnswer();
+       await pc.setLocalDescription(answer);
+-      voiceSend({ type: 'answer', sdp: pc.localDescription });
++      voiceSendTo(from, { type: 'answer', sdp: pc.localDescription });
+     } else if (message.type === 'answer') {
+-      const pc = voiceEnsurePeer();
+-      if (pc.signalingState === 'have-local-offer') {
+-        await pc.setRemoteDescription(message.sdp);
+-        await voiceFlushIce();
++      const entry = voice.peers.get(from);
++      if (entry && entry.pc.signalingState === 'have-local-offer') {
++        await entry.pc.setRemoteDescription(message.sdp);
++        await voiceFlush(from);
+       }
+     } else if (message.type === 'ice') {
+-      const pc = voiceEnsurePeer();
+-      if (!pc.remoteDescription) voice.pendingIce.push(message.candidate);
++      const pc = voicePeer(from);
++      const entry = voice.peers.get(from);
++      if (!pc.remoteDescription) entry.pending.push(message.candidate);
+       else await pc.addIceCandidate(message.candidate);
+     }
+   } catch (error) {
+@@ -1096,6 +1087,58 @@ connection.on('voice-signal', async (raw) => {
+ 
+ $('voice-btn').onclick = voiceToggle;
+ 
++/* ============================================================= reactions */
++// Everyone in the room can throw an emoji; it floats up the screen for all of us.
++
++const REACTION_SET = ['🔥', '😂', '😱', '👏', '💀', '❤️', '🤯', '🎯'];
++let pendingSeatRequest = null;
++
++function buildReactionBar() {
++  const bar = $('reaction-bar');
++  if (!bar) return;
++  bar.innerHTML = REACTION_SET.map((emoji) => '<button type="button">' + emoji + '</button>').join('');
++  bar.querySelectorAll('button').forEach((button) => {
++    button.addEventListener('click', () => {
++      connection.invoke('React', button.textContent).catch(() => {});
++      sound.click();
++    });
++  });
++}
++
++function floatReaction(who, emoji) {
++  const layer = $('reactions-layer');
++  if (!layer) return;
++  const node = document.createElement('div');
++  node.className = 'float-emoji';
++  node.style.left = (12 + Math.random() * 70) + '%';
++  node.innerHTML = '<span class="who"></span>' + emoji;
++  node.querySelector('.who').textContent = who;
++  layer.appendChild(node);
++  setTimeout(() => node.remove(), 2700);
++}
++
++connection.on('reaction', (who, emoji) => floatReaction(who, emoji));
++
++connection.on('role', (symbol, name) => {
++  app.me = symbol;
++  app.watching = symbol === 'S';
++  if (name) app.name = name;
++  if (app.room) renderRoom(app.room);
++  toast(symbol === 'S' ? 'You are watching now.' : 'You are playing now.');
++});
++
++connection.on('seat-request', (watcherId, name) => {
++  pendingSeatRequest = watcherId;
++  const prompt = $('seat-prompt');
++  const text = $('seat-prompt-text');
++  if (text) text.textContent = name + ' wants to take over your seat. Swap?';
++  if (prompt) prompt.classList.remove('hidden');
++});
++
++connection.on('seat-answer', (accepted, name) => {
++  toast(accepted ? 'The seat is yours.' : (name || 'The player') + ' is staying in the game.');
++});
++
+ /* ================================================================= wiring */
+ 
+ $('join-btn').onclick = () => joinRoom($('code-input').value);
+@@ -1114,6 +1157,25 @@ $('btn-sound').onclick = () => {
+ $('leave-btn').onclick = async () => { voiceStop(); await connection.invoke('LeaveRoom'); showLobby(); };
+ $('victory-leave').onclick = async () => { voiceStop(); await connection.invoke('LeaveRoom'); showLobby(); };
+ 
++$('ask-seat').onclick = async () => {
++  const other = app.room && app.room.x && app.room.x.symbol !== app.me ? 'X' : 'O';
++  await connection.invoke('AskSeat', other);
++  toast('Asked. Waiting for the player to answer.');
++};
++
++$('seat-yes').onclick = async () => {
++  if (!pendingSeatRequest) return;
++  await connection.invoke('AnswerSeat', pendingSeatRequest, true);
++  pendingSeatRequest = null;
++  $('seat-prompt').classList.add('hidden');
++};
++
++$('seat-no').onclick = async () => {
++  if (pendingSeatRequest) await connection.invoke('AnswerSeat', pendingSeatRequest, false);
++  pendingSeatRequest = null;
++  $('seat-prompt').classList.add('hidden');
++};
++
+ $('restart-btn').onclick = async () => {
+   app.selected = null;
+   app.prevMatrix = [];
+@@ -1177,3 +1239,6 @@ document.addEventListener('keydown', (e) => {
+   const room = new URLSearchParams(location.search).get('room');
+   if (room) $('code-input').value = room.toUpperCase();
+ })();
++
++// the emoji row is built once everything above exists
++buildReactionBar();
+diff --git a/server/wwwroot/index.html b/server/wwwroot/index.html
+index 06058ff..465299d 100644
+--- a/server/wwwroot/index.html
++++ b/server/wwwroot/index.html
+@@ -107,6 +107,8 @@
+     <div class="stage">
+       <div class="room-strip">
+         Room <b id="room-code">-----</b>
++        <span id="watch-badge" class="watch-badge hidden">Spectating</span>
++        <span id="watchers-count" class="watchers hidden"></span>
+       </div>
+       <div id="voice-status" class="voice-status hidden"></div>
+       <div class="board-shell">
+@@ -114,7 +116,14 @@
+       </div>
+       <div id="letters" class="letters hidden"></div>
+       <div id="status" class="status">Connecting...</div>
++      <div id="reaction-bar" class="reaction-bar"></div>
++      <div id="seat-prompt" class="seat-prompt hidden">
++        <span id="seat-prompt-text">Someone wants your seat.</span>
++        <button id="seat-yes" class="btn btn-primary">Swap</button>
++        <button id="seat-no" class="btn btn-ghost">Keep playing</button>
++      </div>
+       <div class="stage-actions">
++        <button id="ask-seat" class="btn btn-ghost hidden">Ask to play</button>
+         <button id="restart-btn" class="btn btn-primary hidden">Play again</button>
+       </div>
+     </div>
+@@ -305,6 +314,8 @@
+   </div>
+ </div>
+ 
++<div id="reactions-layer" class="reactions-layer"></div>
++
+ <div id="toast" class="toast hidden"></div>
+ 
+ <div id="theme-wipe"></div>
+diff --git a/server/wwwroot/theme.css b/server/wwwroot/theme.css
+index be6a283..a3635a4 100644
+--- a/server/wwwroot/theme.css
++++ b/server/wwwroot/theme.css
+@@ -365,3 +365,50 @@ html[data-theme="retro"]   { --accent-rgb: 255, 46, 151;   --accent2-rgb: 0, 255
+ html[data-theme="fire"]    { --accent-rgb: 255, 106, 0;    --accent2-rgb: 255, 209, 102 }
+ html[data-theme="ice"]     { --accent-rgb: 103, 232, 249;  --accent2-rgb: 186, 230, 253 }
+ html[data-theme="minimal"] { --accent-rgb: 229, 231, 235;  --accent2-rgb: 156, 163, 175 }
++
++/* --------------------------------------------------------------- watching */
++.watch-badge {
++  margin-left: 10px; padding: 3px 10px; border-radius: 999px; font-size: 11px;
++  letter-spacing: .5px; text-transform: uppercase;
++  background: rgba(var(--accent-rgb), .18); border: 1px solid var(--line-strong); color: var(--text);
++}
++.watchers { margin-left: 8px; font-size: 11.5px; color: var(--text-dim) }
++#room.watching .board { pointer-events: none }
++#room.watching .letters { opacity: .35; pointer-events: none }
++#room.watching .cell { cursor: default }
++.voice-audio { display: none }
++
++/* ------------------------------------------------------------- reactions */
++.reaction-bar { display: flex; gap: 6px; justify-content: center; margin-top: 10px; flex-wrap: wrap }
++.reaction-bar button {
++  width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line);
++  background: var(--surface); font-size: 18px; cursor: pointer; line-height: 1;
++  transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
++}
++.reaction-bar button:hover { transform: translateY(-2px) scale(1.06); border-color: var(--line-strong);
++  box-shadow: 0 0 calc(14px * var(--glow-strength, 1)) var(--line-strong) }
++.reaction-bar button:active { transform: scale(.94) }
++
++.reactions-layer { position: fixed; inset: 0; pointer-events: none; z-index: 150; overflow: hidden }
++.float-emoji {
++  position: absolute; bottom: 8%; font-size: 40px; line-height: 1;
++  animation: float-up 2.6s ease-out forwards;
++  filter: drop-shadow(0 4px 10px rgba(0,0,0,.45));
++}
++.float-emoji .who {
++  position: absolute; top: -18px; left: 50%; transform: translateX(-50%);
++  font-size: 11px; white-space: nowrap; color: var(--text); opacity: .85;
++  font-family: var(--font-ui);
++}
++@keyframes float-up {
++  0%   { opacity: 0; transform: translateY(0) scale(.6) }
++  15%  { opacity: 1; transform: translateY(-20px) scale(1.15) }
++  100% { opacity: 0; transform: translateY(-46vh) scale(1) }
++}
++
++.seat-prompt {
++  display: flex; align-items: center; gap: 10px; justify-content: center;
++  margin-top: 12px; padding: 10px 14px; border-radius: var(--radius);
++  border: 1px solid var(--line-strong); background: var(--surface); font-size: 13.5px;
++}
++.seat-prompt button { padding: 6px 12px; font-size: 12.5px }

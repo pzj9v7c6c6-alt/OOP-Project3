@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>XO · Game menu</title>
+<meta name="theme-color" content="#000000" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%23000'/><text x='50' y='68' font-size='44' font-family='monospace' font-weight='bold' fill='%237cf59b' text-anchor='middle'>XO</text></svg>" />
+<style>
+  :root {
+    --term-bg: #000000;
+    --term-panel: #050705;
+    --term-line: rgba(124, 245, 155, .22);
+    --term-line-soft: rgba(124, 245, 155, .1);
+    --term-text: #e8fff0;
+    --term-green: #7cf59b;
+    --term-dim: #4f8060;
+    --term-amber: #ffd166;
+    --term-red: #ff6b6b;
+    --term-font: ui-monospace, "Cascadia Mono", "Consolas", "SF Mono", "Menlo", "Courier New", monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    background: var(--term-bg);
+    color: var(--term-text);
+    font-family: var(--term-font);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* the faint glass of an old screen: scanlines and a soft edge */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9;
+    background: repeating-linear-gradient(0deg, rgba(124, 245, 155, .045) 0 1px, transparent 1px 3px);
+    opacity: .55;
+  }
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+    background: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(0, 0, 0, .8) 100%);
+  }
+
+  .term {
+    position: relative;
+    z-index: 1;
+    height: 100dvh;
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 22px 20px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* ------------------------------------------------------------- heading */
+  .term-head { display: grid; gap: 6px; flex: none; }
+
+  .head-line {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    letter-spacing: .06em;
+    color: var(--term-green);
+  }
+  .head-line .mark {
+    font-weight: 700;
+    padding: 1px 6px;
+    border: 1px solid var(--term-line);
+    border-radius: 3px;
+  }
+  .head-line .title { color: var(--term-text); font-weight: 600; letter-spacing: .12em; }
+  .head-line .spacer { flex: 1 1 auto; }
+  .head-line .meta { color: var(--term-dim); font-size: 12px; letter-spacing: .02em; }
+  .head-line .meta.offline { color: var(--term-amber); }
+
+  .rule { height: 1px; background: var(--term-line); flex: none; }
+
+  /* ---------------------------------------------------------------- list */
+  .term-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--term-line) transparent;
+  }
+  .term-body::-webkit-scrollbar { width: 8px; }
+  .term-body::-webkit-scrollbar-thumb { background: var(--term-line); border-radius: 4px; }
+
+  .row {
+    display: grid;
+    grid-template-columns: 46px minmax(130px, 210px) 62px minmax(0, 1fr);
+    gap: 10px;
+    align-items: baseline;
+    padding: 5px 8px;
+    border-left: 2px solid transparent;
+    cursor: pointer;
+    transition: background .1s linear, border-color .1s linear;
+  }
+  .row.head {
+    color: var(--term-dim);
+    font-size: 11px;
+    letter-spacing: .16em;
+    cursor: default;
+    border-left-color: transparent;
+    padding-bottom: 7px;
+    position: sticky;
+    top: 0;
+    background: var(--term-bg);
+  }
+  .row .num { color: var(--term-amber); text-align: right; font-weight: 700; }
+  .row.head .num, .row.head .badge { color: var(--term-dim); font-weight: 400; }
+  .row .name { color: var(--term-text); }
+  .row .badge { color: var(--term-green); font-size: 12px; }
+  .row .tag { color: var(--term-dim); font-size: 12.5px; }
+  .row:not(.head):hover,
+  .row:not(.head):focus-visible {
+    background: rgba(124, 245, 155, .07);
+    border-left-color: var(--term-green);
+    outline: none;
+  }
+  .row:not(.head):hover .name { color: #fff; }
+
+  .list-note {
+    margin-top: 12px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--term-dim);
+  }
+  .list-note code { color: var(--term-green); }
+
+  /* ---------------------------------------------------------------- pick */
+  #pick-view { display: none; }
+  #pick-view.on { display: flex; flex-direction: column; justify-content: center; padding-bottom: 12px; }
+
+  .picked-label {
+    color: var(--term-dim);
+    font-size: 12px;
+    letter-spacing: .1em;
+    padding: 2px 8px 8px;
+  }
+  .picked-label b { color: var(--term-amber); }
+
+  .card {
+    margin: 0 8px 16px;
+    border: 1px solid var(--term-line);
+    background: var(--term-panel);
+    padding: 14px 16px;
+    border-radius: 3px;
+  }
+  .card-top {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .card-top .card-name { font-size: 18px; color: #fff; letter-spacing: .02em; }
+  .card-top .card-badge { color: var(--term-green); font-size: 12.5px; }
+  .card p { margin: 0 0 10px; color: var(--term-dim); font-size: 13px; }
+  .card .facts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--term-dim); }
+  .card .facts b { color: var(--term-text); font-weight: 600; }
+
+  .name-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 8px 14px;
+    flex-wrap: wrap;
+  }
+  .name-line label { color: var(--term-green); font-size: 13px; }
+
+  input.term-input {
+    font-family: var(--term-font);
+    background: transparent;
+    border: 1px solid var(--term-line);
+    border-radius: 3px;
+    color: var(--term-text);
+    padding: 7px 10px;
+    outline: none;
+    caret-color: var(--term-green);
+  }
+  input.term-input:focus {
+    border-color: var(--term-green);
+    box-shadow: 0 0 0 1px rgba(124, 245, 155, .25), 0 0 18px rgba(124, 245, 155, .12);
+  }
+
+  .actions { display: flex; align-items: center; gap: 12px; margin: 0 8px; flex-wrap: wrap; }
+
+  .key {
+    font-family: var(--term-font);
+    font-size: 15px;
+    letter-spacing: .04em;
+    padding: 9px 22px;
+    border-radius: 3px;
+    border: 1px solid var(--term-green);
+    background: rgba(124, 245, 155, .1);
+    color: var(--term-green);
+    cursor: pointer;
+    transition: background .12s linear, color .12s linear, box-shadow .12s linear;
+  }
+  .key:hover, .key:focus-visible {
+    background: var(--term-green);
+    color: #04140a;
+    box-shadow: 0 0 22px rgba(124, 245, 155, .45);
+    outline: none;
+  }
+  .key-quiet {
+    border-color: var(--term-line);
+    background: transparent;
+    color: var(--term-dim);
+    font-size: 13px;
+    padding: 8px 14px;
+  }
+  .key-quiet:hover, .key-quiet:focus-visible {
+    background: transparent;
+    color: var(--term-text);
+    box-shadow: none;
+  }
+
+  /* -------------------------------------------------------------- footer */
+  .term-foot {
+    flex: none;
+    display: grid;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--term-line);
+  }
+
+  .prompt-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 13.5px;
+    color: var(--term-green);
+  }
+  .prompt-line .arrow { color: var(--term-green); font-weight: 700; }
+  .prompt-line .ar { font-family: "Segoe UI", Tahoma, Arial, sans-serif; direction: rtl; unicode-bidi: isolate; }
+  .prompt-line .hint { color: var(--term-dim); font-size: 12px; }
+
+  #ask { width: 5ch; text-align: center; font-size: 15px; padding: 5px 6px; }
+
+  .flash {
+    color: var(--term-red);
+    font-size: 12.5px;
+    min-height: 18px;
+  }
+  .flash.ok { color: var(--term-green); }
+
+  @media (max-width: 620px) {
+    .term { padding: 16px 12px 14px; }
+    body { font-size: 13px; }
+    .row { grid-template-columns: 34px minmax(0, 1fr) 52px; }
+    .row .tag { display: none; }
+    .row.head .tag { display: none; }
+    .card-top .card-name { font-size: 16px; }
+  }
+
+</style>
+</head>
+<body>
+
+<div class="term">
+  <header class="term-head">
+    <div class="head-line">
+      <span class="mark">XO</span>
+      <span class="title">BOARD GAME SUITE</span>
+      <span class="spacer"></span>
+      <span class="meta" id="catalog-meta">catalog: reading /api/games ...</span>
+    </div>
+    <div class="rule"></div>
+  </header>
+
+  <div class="term-body" id="list-view">
+    <div class="row head">
+      <span class="num">#</span>
+      <span class="name">GAME</span>
+      <span class="badge">BOARD</span>
+      <span class="tag">WHAT IT IS</span>
+    </div>
+    <div id="rows"></div>
+    <p class="list-note" id="list-note"></p>
+  </div>
+
+  <div class="term-body" id="pick-view">
+    <div class="picked-label">اخترت رقم <b id="picked-number">1</b></div>
+    <div class="card">
+      <div class="card-top">
+        <span class="card-name" id="picked-name"></span>
+        <span class="card-badge" id="picked-badge"></span>
+      </div>
+      <p id="picked-tagline"></p>
+      <div class="facts" id="picked-facts"></div>
+    </div>
+
+    <div class="name-line">
+      <label for="player-name">اسمك:</label>
+      <input id="player-name" class="term-input" type="text" maxlength="18" value="لاعب" autocomplete="off" spellcheck="false" />
+    </div>
+
+    <div class="actions">
+      <button id="play-btn" class="key">العب ⏎</button>
+      <button id="back-btn" class="key key-quiet">رجوع (Esc)</button>
+    </div>
+  </div>
+
+  <footer class="term-foot">
+    <div class="prompt-line" id="prompt-line">
+      <span class="arrow">&gt;</span>
+      <span class="ar" id="prompt-text">اختر رقم اللعبة</span>
+      <input id="ask" class="term-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Game number" />
+      <span class="hint" id="ask-hint">1 - 12 · Enter</span>
+    </div>
+    <div class="flash" id="flash"></div>
+  </footer>
+</div>
+
+<script>
+/* =========================================================================
+   XO game menu - the console, but in the browser.
+
+   The list is the engine's own catalog: server/Program.cs serves
+   engine/core/GameCatalog.cpp at /api/games, so a game added there appears
+   here with no change to this file. The copy below is only a fallback for
+   when the page is opened without the server behind it.
+
+   Picking a game hands off to the suite with ?game=<id>, which index.html
+   reads to open that game straight away.
+   ========================================================================= */
+
+const API = '/api/games';
+
+const FALLBACK = [
+  { id: 0, name: 'Memory XO', tagline: 'Marks hide the moment they are placed', badge: '3x3', rows: 3, cols: 3, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 1, name: 'Infinity XO', tagline: 'Your oldest mark vanishes after three', badge: '3x3', rows: 3, cols: 3, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 2, name: '5x5 Tic-Tac-Toe', tagline: '24 moves, one empty cell, most lines wins', badge: '5x5', rows: 5, cols: 5, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 3, name: 'Word Tic-Tac-Toe', tagline: 'Place letters and build a real word', badge: '3x3', rows: 3, cols: 3, input: 'letter', tokenMove: false, hasMask: false },
+  { id: 4, name: 'SUS', tagline: 'Spell S-U-S and take the point', badge: '3x3', rows: 3, cols: 3, input: 'letter', tokenMove: false, hasMask: false },
+  { id: 5, name: 'Four in a Row', tagline: 'Six rows, seven columns, four in a line', badge: '6x7', rows: 6, cols: 7, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 6, name: 'Misere XO', tagline: 'Three in a row and you lose', badge: '3x3', rows: 3, cols: 3, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 7, name: 'Diamond XO', tagline: 'A line of three plus a line of four', badge: '5x5', rows: 5, cols: 5, input: 'cell', tokenMove: false, hasMask: false },
+  { id: 8, name: '4x4 Slide', tagline: 'Four tokens each, slide one to line up three', badge: '4x4', rows: 4, cols: 4, input: 'cell', tokenMove: true, hasMask: false },
+  { id: 9, name: 'Pyramid XO', tagline: 'One, three, five squares stacked up', badge: '1-3-5', rows: 3, cols: 5, input: 'cell', tokenMove: false, hasMask: true },
+  { id: 10, name: 'Numerical XO', tagline: 'Odd against even, make a line of 15', badge: '3x3', rows: 3, cols: 3, input: 'letter', tokenMove: false, hasMask: false },
+  { id: 11, name: 'Obstacles XO', tagline: 'Two new blocks every round, four in a row wins', badge: '6x6', rows: 6, cols: 6, input: 'cell', tokenMove: false, hasMask: false },
+];
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  games: [],
+  live: false,
+  picked: null,
+};
+
+/* --------------------------------------------------------------- the list */
+
+function factsFor(game) {
+  const bits = [`<b>${game.rows} × ${game.cols}</b> board`];
+  if (game.input === 'letter') bits.push('<b>letters</b>, not X and O');
+  if (game.tokenMove) bits.push('<b>token move</b> game');
+  if (game.hasMask) bits.push('<b>odd shape</b>');
+  return bits.join(' · ');
+}
+
+function renderList() {
+  const rows = $('rows');
+  rows.innerHTML = '';
+
+  state.games.forEach((game, index) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.tabIndex = 0;
+    row.dataset.number = String(index + 1);
+
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = String(index + 1);
+
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = game.name || 'Untitled game';
+
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = game.badge || '';
+
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = game.tagline || '';
+
+    row.append(num, name, badge, tag);
+    row.addEventListener('click', () => choose(index + 1));
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        choose(index + 1);
+      }
+    });
+
+    rows.appendChild(row);
+  });
+
+  const count = state.games.length;
+  const meta = $('catalog-meta');
+  meta.classList.toggle('offline', !state.live);
+  meta.textContent = state.live
+    ? `catalog: /api/games · ${count} ${count === 1 ? 'game' : 'games'}`
+    : `catalog: engine offline · built-in list · ${count} games`;
+
+  $('list-note').innerHTML = state.live
+    ? 'القايمة دي جاية من المحرك على <code>/api/games</code>، فأي لعبة تضيفها في <code>GameCatalog.cpp</code> بتنزل هنا لوحدها.'
+    : 'المحرك مش شغال، فالقايمة دي نسخة محفوظة جوه الصفحة. شغّل <code>run.bat</code> عشان تشوف نفس قايمة المحرك.';
+  $('list-note').style.direction = 'rtl';
+  $('list-note').style.fontFamily = '"Segoe UI", Tahoma, Arial, sans-serif';
+  $('list-note').style.textAlign = 'right';
+
+  $('ask-hint').textContent = `1 - ${count} · Enter`;
+}
+
+/* ------------------------------------------------------------- the picking */
+
+function choose(number) {
+  const game = state.games[number - 1];
+  if (!game) {
+    flash(`مفيش لعبة بالرقم ${number}. الأرقام من 1 لـ ${state.games.length}.`);
+    return;
+  }
+
+  state.picked = game;
+  $('picked-number').textContent = String(number);
+  $('picked-name').textContent = game.name || 'Untitled game';
+  $('picked-badge').textContent = game.badge ? `[${game.badge}]` : '';
+  $('picked-tagline').textContent = game.tagline || '';
+  $('picked-facts').innerHTML = factsFor(game);
+
+  $('list-view').classList.remove('on');
+  $('list-view').style.display = 'none';
+  $('pick-view').classList.add('on');
+
+  $('prompt-text').textContent = 'دوس العب، واللعبة هتفتح على طول';
+  $('ask').style.display = 'none';
+  $('ask-hint').style.display = 'none';
+  flash('', true);
+
+  $('player-name').focus();
+  $('player-name').select();
+}
+
+function backToList() {
+  state.picked = null;
+  $('pick-view').classList.remove('on');
+  $('list-view').style.display = '';
+  $('prompt-text').textContent = 'اختر رقم اللعبة';
+  $('ask').style.display = '';
+  $('ask-hint').style.display = '';
+  flash('', true);
+  $('ask').value = '';
+  $('ask').focus();
+}
+
+function play() {
+  const game = state.picked;
+  if (!game) return;
+
+  const name = ($('player-name').value || '').trim() || 'لاعب';
+  flash(`بفتح ${game.name} ...`, true);
+
+  const params = new URLSearchParams();
+  params.set('game', String(game.id));
+  params.set('name', name);
+
+  setTimeout(() => { window.location.href = './?' + params.toString(); }, 350);
+}
+
+function flash(message, ok) {
+  const box = $('flash');
+  box.textContent = message || '';
+  box.classList.toggle('ok', Boolean(ok) && Boolean(message));
+}
+
+/* ------------------------------------------------------------------- input */
+
+$('ask').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  const value = $('ask').value.trim();
+  const number = Number(value);
+  if (!value || !Number.isInteger(number) || number < 1) {
+    flash('اكتب رقم اللعبة، مثال: 3');
+    return;
+  }
+  choose(number);
+});
+
+$('ask').addEventListener('input', () => {
+  $('ask').value = $('ask').value.replace(/[^0-9]/g, '').slice(0, 2);
+});
+
+$('player-name').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); play(); }
+  if (event.key === 'Escape') { event.preventDefault(); backToList(); }
+});
+
+$('play-btn').addEventListener('click', play);
+$('back-btn').addEventListener('click', backToList);
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.picked) backToList();
+});
+
+/* -------------------------------------------------------------------- load */
+
+async function loadGames() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(API, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (!Array.isArray(data) || data.length === 0) throw new Error('empty catalog');
+    state.games = data;
+    state.live = true;
+  } catch (error) {
+    state.games = FALLBACK;
+    state.live = false;
+  } finally {
+    clearTimeout(timer);
+  }
+  renderList();
+  $('ask').focus();
+}
+
+loadGames();
+</script>
+</body>
+</html>

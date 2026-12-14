@@ -1,0 +1,117 @@
+--- a/server/wwwroot/app.js
++++ b/server/wwwroot/app.js
+@@ -851,6 +851,23 @@
+ };
+ window.__voice = voice;
+ 
++
++async function pcIceType() {
++  const pc = voice.pc;
++  if (!pc) return '';
++  try {
++    const stats = await pc.getStats();
++    let pair = null;
++    stats.forEach((report) => {
++      if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
++    });
++    if (!pair) stats.forEach((report) => { if (report.type === 'candidate-pair' && report.selected) pair = report; });
++    if (!pair) return '';
++    const local = stats.get(pair.localCandidateId);
++    return local && local.candidateType ? local.candidateType : '';
++  } catch (error) { return ''; }
++}
++
+ function voiceStatus(text, tone) {
+   const el = $('voice-status');
+   if (!text) { el.classList.add('hidden'); el.textContent = ''; return; }
+@@ -876,9 +893,12 @@
+     return;
+   }
+   label.textContent = 'Mic on...';
+-  voiceStatus(voice.peerReady
+-    ? 'Connecting the voice...'
+-    : 'Waiting for your friend to turn their mic on');
++  if (!voice.peerReady) {
++    voiceStatus('Waiting for your friend to turn their mic on');
++    return;
++  }
++  const ice = pcIceType();
++  voiceStatus('Connecting the voice...' + (ice ? ' (' + ice + ')' : ''));
+ }
+ 
+ function voiceSend(payload) {
+@@ -890,7 +910,15 @@
+ function voiceEnsurePeer() {
+   if (voice.pc) return voice.pc;
+   const pc = new RTCPeerConnection({
+-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
++    iceServers: [
++      { urls: 'stun:stun.l.google.com:19302' },
++      { urls: 'stun:stun1.l.google.com:19302' },
++      // a relay for the networks that refuse a direct path (mobile data, strict routers)
++      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
++      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
++      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
++    ],
++    iceCandidatePoolSize: 4,
+   });
+ 
+   pc.onicecandidate = (event) => {
+@@ -899,22 +927,44 @@
+   pc.ontrack = (event) => {
+     const audio = $('voice-audio');
+     if (!audio) return;
+-    audio.srcObject = event.streams[0];
++    const stream = event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
++    if (audio.srcObject !== stream) audio.srcObject = stream;
++    audio.muted = false;
++    audio.volume = 1;
+     audio.play().catch(() => {});
++    voiceUpdate();
+   };
+   pc.onconnectionstatechange = () => {
+     voiceUpdate();
+     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+-      if (voice.on) { pc.close(); voice.pc = null; }
++      if (voice.on) {
++        pc.close();
++        voice.pc = null;
++        voice.peerReady = false;
++        voice.pendingIce = [];
++        voiceSend({ type: 'ready' });
++      }
+       voiceUpdate();
+     }
+   };
+ 
+   voice.pc = pc;
+-  if (voice.stream) for (const track of voice.stream.getTracks()) pc.addTrack(track, voice.stream);
++  voiceAttachMic();
+   return pc;
+ }
+ 
++// the microphone can arrive after the connection was made, so never assume
++function voiceAttachMic() {
++  const pc = voice.pc;
++  if (!pc || !voice.stream) return;
++  const senders = pc.getSenders().filter((s) => s.track && s.track.kind === 'audio');
++  for (const track of voice.stream.getTracks()) {
++    if (track.kind !== 'audio') continue;
++    if (senders.some((s) => s.track === track)) continue;
++    pc.addTrack(track, voice.stream);
++  }
++}
++
+ async function voiceFlushIce() {
+   const queued = voice.pendingIce.splice(0);
+   for (const candidate of queued) {
+@@ -924,7 +974,8 @@
+ 
+ async function voiceOffer() {
+   const pc = voiceEnsurePeer();
+-  if (pc.signalingState !== 'stable' || pc.currentRemoteDescription) return;
++  voiceAttachMic();
++  if (pc.signalingState !== 'stable') return;
+   const offer = await pc.createOffer();
+   await pc.setLocalDescription(offer);
+   voiceSend({ type: 'offer', sdp: pc.localDescription });

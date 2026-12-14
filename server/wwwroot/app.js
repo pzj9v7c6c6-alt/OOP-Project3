@@ -17,6 +17,7 @@ const app = {
   selected: null,    // [row, col] for token games
   scores: { X: 0, O: 0 },
   finished: false,
+  watching: false,   // a third person in the room: sees and talks, never moves
 };
 
 /* ================================================================ settings */
@@ -202,7 +203,8 @@ function wireSettings() {
 }
 
 function openSettings() {
-  app.settingsFrom = $('room').classList.contains('hidden') ? 'lobby' : 'room';
+  if (!$('home').classList.contains('hidden')) app.settingsFrom = 'home';
+  else app.settingsFrom = $('room').classList.contains('hidden') ? 'lobby' : 'room';
   $('settings').classList.remove('hidden');
   $('lobby').classList.add('hidden');
   $('room').classList.add('hidden');
@@ -213,7 +215,8 @@ function openSettings() {
 
 function closeSettings() {
   $('settings').classList.add('hidden');
-  const back = app.settingsFrom === 'room' ? $('room') : $('lobby');
+  const back = app.settingsFrom === 'room' ? $('room')
+    : app.settingsFrom === 'home' ? $('home') : $('lobby');
   back.classList.remove('hidden');
 }
 
@@ -546,6 +549,7 @@ function showLobby() {
   app.room = null;
   app.code = null;
   app.me = null;
+  app.watching = false;
   app.letter = null;
   app.selected = null;
   app.prevMatrix = [];
@@ -556,6 +560,24 @@ function showLobby() {
 function renderRoom(view) {
   app.room = view;
   const state = view.state;
+
+  const room = $('room');
+  if (room) room.classList.toggle('watching', !!app.watching);
+  const badge = $('watch-badge');
+  if (badge) badge.classList.toggle('hidden', !app.watching);
+  const askSeat = $('ask-seat');
+  if (askSeat) askSeat.classList.toggle('hidden', !app.watching);
+  if (!app.watching) {
+    pendingSeatRequest = null;
+    const prompt = $('seat-prompt');
+    if (prompt) prompt.classList.add('hidden');
+  }
+  const watchers = $('watchers-count');
+  if (watchers) {
+    const count = view.watchers || 0;
+    watchers.textContent = count ? (count === 1 ? '1 watching' : count + ' watching') : '';
+    watchers.classList.toggle('hidden', count === 0);
+  }
 
   $('room-title').textContent = view.gameName;
   $('room-tagline').textContent = view.tagline;
@@ -789,6 +811,7 @@ const connection = new signalR.HubConnectionBuilder()
 connection.on('welcome', (code, symbol) => {
   app.code = code;
   app.me = symbol;
+  app.watching = symbol === 'S';
   app.scores = { X: 0, O: 0 };
   app.finished = false;
   hideVictory();
@@ -839,20 +862,30 @@ function countMarks(state) {
 
 
 /* =================================================================== voice */
+// The microphone travels through the server, not browser-to-browser.
+// Every router in the chain used to be able to block a direct call; now the
+// audio rides the same connection as the game, so anyone with the mic on is
+// heard by everyone else in the room.
 
 const voice = {
-  pc: null,
-  stream: null,
   on: false,
   myId: null,
-  peerId: null,
-  peerReady: false,
-  pendingIce: [],
+  sendCtx: null,
+  node: null,
+  source: null,
+  stream: null,
+  playCtx: null,
+  players: new Map(),   // sender id -> { nextTime, heard }
+  seen: new Map(),      // sender id -> last chunk time
 };
 window.__voice = voice;
 
+const VOICE_RATE = 16000;      // 16 kHz mono is plenty for talking
+const VOICE_CHUNK = 1024;      // samples per ScriptProcessor callback (small = less delay)
+
 function voiceStatus(text, tone) {
   const el = $('voice-status');
+  if (!el) return;
   if (!text) { el.classList.add('hidden'); el.textContent = ''; return; }
   el.classList.remove('hidden');
   el.textContent = text;
@@ -862,78 +895,61 @@ function voiceStatus(text, tone) {
 function voiceUpdate() {
   const button = $('voice-btn');
   const label = $('voice-label');
-  if (!button) return;
-  const state = voice.pc ? voice.pc.connectionState : 'new';
+  if (!button || !label) return;
   button.classList.toggle('voice-on', voice.on);
-  if (!voice.on) {
-    label.textContent = 'Mic off';
-    voiceStatus('');
-    return;
+  if (!voice.on) { label.textContent = 'Mic off'; voiceStatus(''); return; }
+  const now = Date.now();
+  let live = 0;
+  voice.seen.forEach((at) => { if (now - at < 4000) live += 1; });
+  label.textContent = 'Mic on';
+  voiceStatus(live > 0 ? 'Voice on — hearing ' + live : 'Voice on — waiting for the others', 'ok');
+}
+
+function voiceB64(bytes) {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   }
-  if (state === 'connected') {
-    label.textContent = 'Mic on';
-    voiceStatus('Voice connected', 'ok');
-    return;
-  }
-  label.textContent = 'Mic on...';
-  voiceStatus(voice.peerReady
-    ? 'Connecting the voice...'
-    : 'Waiting for your friend to turn their mic on');
+  return btoa(binary);
 }
 
-function voiceSend(payload) {
-  if (!voice.myId) return;
-  payload.from = voice.myId;
-  connection.invoke('VoiceSignal', JSON.stringify(payload)).catch(() => {});
+function voiceBytes(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
-function voiceEnsurePeer() {
-  if (voice.pc) return voice.pc;
-  const pc = new RTCPeerConnection({
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-  });
-
-  pc.onicecandidate = (event) => {
-    if (event.candidate) voiceSend({ type: 'ice', candidate: event.candidate });
-  };
-  pc.ontrack = (event) => {
-    const audio = $('voice-audio');
-    if (!audio) return;
-    audio.srcObject = event.streams[0];
-    audio.play().catch(() => {});
-  };
-  pc.onconnectionstatechange = () => {
-    voiceUpdate();
-    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-      if (voice.on) { pc.close(); voice.pc = null; }
-      voiceUpdate();
-    }
-  };
-
-  voice.pc = pc;
-  if (voice.stream) for (const track of voice.stream.getTracks()) pc.addTrack(track, voice.stream);
-  return pc;
+function voicePlayCtx() {
+  if (!voice.playCtx) voice.playCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (voice.playCtx.state === 'suspended') voice.playCtx.resume().catch(() => {});
+  return voice.playCtx;
 }
 
-async function voiceFlushIce() {
-  const queued = voice.pendingIce.splice(0);
-  for (const candidate of queued) {
-    try { await voice.pc.addIceCandidate(candidate); } catch { /* a stale candidate is harmless */ }
-  }
-}
+function voicePlay(from, b64) {
+  const bytes = voiceBytes(b64);
+  const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.length / 2));
+  if (!samples.length) return;
 
-async function voiceOffer() {
-  const pc = voiceEnsurePeer();
-  if (pc.signalingState !== 'stable' || pc.currentRemoteDescription) return;
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  voiceSend({ type: 'offer', sdp: pc.localDescription });
-}
+  const ctx = voicePlayCtx();
+  const buffer = ctx.createBuffer(1, samples.length, VOICE_RATE);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
 
-function voiceMaybeOffer() {
-  if (!voice.on || !voice.peerReady || !voice.peerId) return;
-  if (voice.myId >= voice.peerId) return;
-  voiceOffer().catch(() => {});
+  let player = voice.players.get(from);
+  if (!player) { player = { nextTime: 0 }; voice.players.set(from, player); }
+
+  const now = ctx.currentTime;
+  if (player.nextTime < now + 0.035) player.nextTime = now + 0.035;  // small cushion, never fall behind
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  node.start(player.nextTime);
+  player.nextTime += buffer.duration;
+
+  voice.seen.set(from, Date.now());
+  voiceUpdate();
 }
 
 async function voiceStart() {
@@ -948,7 +964,7 @@ async function voiceStart() {
 
   try {
     voice.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
   } catch (error) {
     toast(error && error.name === 'NotAllowedError'
@@ -957,93 +973,153 @@ async function voiceStart() {
     return;
   }
 
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  voice.sendCtx = new Ctx();
+  if (voice.sendCtx.state === 'suspended') voice.sendCtx.resume().catch(() => {});
+  voice.source = voice.sendCtx.createMediaStreamSource(voice.stream);
+  voice.node = voice.sendCtx.createScriptProcessor(VOICE_CHUNK, 1, 1);
+
+  const ratio = voice.sendCtx.sampleRate / VOICE_RATE;
+  let pending = [];   // two callbacks per message keeps the traffic sane
+
+  voice.node.onaudioprocess = (event) => {
+    if (!voice.on) return;
+    const input = event.inputBuffer.getChannelData(0);
+    const outLength = Math.floor(input.length / ratio);
+    const out = new Int16Array(outLength);
+    for (let i = 0; i < outLength; i++) {
+      const sample = input[Math.floor(i * ratio)] || 0;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    }
+    pending.push(out);
+    if (pending.length < 2) return;
+
+    const total = pending.reduce((sum, part) => sum + part.length, 0);
+    const joined = new Int16Array(total);
+    let at = 0;
+    for (const part of pending) { joined.set(part, at); at += part.length; }
+    pending = [];
+    connection.invoke('AudioChunk', voiceB64(new Uint8Array(joined.buffer))).catch(() => {});
+  };
+
+  voice.source.connect(voice.node);
+  voice.node.connect(voice.sendCtx.destination);   // a muted sink keeps the node running
   voice.on = true;
-  voiceEnsurePeer();
   voiceSend({ type: 'ready' });
   voiceUpdate();
-  voiceMaybeOffer();
 }
 
-function voiceStop(tellPeer = true) {
-  if (tellPeer && voice.on) voiceSend({ type: 'bye' });
-  if (voice.pc) { voice.pc.close(); voice.pc = null; }
-  if (voice.stream) { voice.stream.getTracks().forEach((track) => track.stop()); voice.stream = null; }
-  const audio = $('voice-audio');
-  if (audio) audio.srcObject = null;
+function voiceStop(tellOthers) {
+  if (tellOthers !== false && voice.on) voiceSend({ type: 'bye' });
   voice.on = false;
-  voice.peerReady = false;
-  voice.pendingIce = [];
+  try { if (voice.node) { voice.node.disconnect(); voice.node.onaudioprocess = null; } } catch (error) { /* gone */ }
+  try { if (voice.source) voice.source.disconnect(); } catch (error) { /* gone */ }
+  if (voice.stream) { voice.stream.getTracks().forEach((track) => track.stop()); voice.stream = null; }
+  if (voice.sendCtx) { voice.sendCtx.close().catch(() => {}); voice.sendCtx = null; }
+  voice.node = null;
+  voice.source = null;
+  voice.players.clear();
+  voice.seen.clear();
   voiceUpdate();
 }
 
 function voiceToggle() {
-  $('voice-btn').classList.remove('pulse');
+  const button = $('voice-btn');
+  if (button) button.classList.remove('pulse');
   if (voice.on) voiceStop();
   else voiceStart();
 }
 
+function voiceSend(payload) {
+  if (!voice.myId) return;
+  payload.from = voice.myId;
+  connection.invoke('VoiceSignal', JSON.stringify(payload)).catch(() => {});
+}
+
 connection.on('voice-id', (id) => { voice.myId = id; });
 
-connection.on('voice-signal', async (raw) => {
-  let message;
-  try { message = JSON.parse(raw); } catch { return; }
-  if (!message || !message.type) return;
-  if (message.from) voice.peerId = message.from;
-
-  if (message.type === 'bye') {
-    voice.peerReady = false;
-    if (voice.pc) { voice.pc.close(); voice.pc = null; }
-    const audio = $('voice-audio');
-    if (audio) audio.srcObject = null;
-    if (voice.on) voiceEnsurePeer();
-    voiceUpdate();
-    return;
-  }
-
-  if (!voice.on) {
-    if (message.type === 'ready' || message.type === 'offer') {
-      $('voice-btn').classList.add('pulse');
-      toast('Your friend opened the mic. Press the mic to talk back.');
-    }
-    return;
-  }
-
-  try {
-    if (message.type === 'ready') {
-      // answer with a ready-ack so the other side learns my mic is on too,
-      // whichever of us pressed first
-      voice.peerReady = true;
-      voiceSend({ type: 'ready-ack' });
-      voiceMaybeOffer();
-    } else if (message.type === 'ready-ack') {
-      voice.peerReady = true;
-      voiceMaybeOffer();
-    } else if (message.type === 'offer') {
-      voice.peerReady = true;
-      const pc = voiceEnsurePeer();
-      await pc.setRemoteDescription(message.sdp);
-      await voiceFlushIce();
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      voiceSend({ type: 'answer', sdp: pc.localDescription });
-    } else if (message.type === 'answer') {
-      const pc = voiceEnsurePeer();
-      if (pc.signalingState === 'have-local-offer') {
-        await pc.setRemoteDescription(message.sdp);
-        await voiceFlushIce();
-      }
-    } else if (message.type === 'ice') {
-      const pc = voiceEnsurePeer();
-      if (!pc.remoteDescription) voice.pendingIce.push(message.candidate);
-      else await pc.addIceCandidate(message.candidate);
-    }
-  } catch (error) {
-    console.warn('voice signal', error);
-  }
-  voiceUpdate();
+connection.on('audio-chunk', (from, data) => {
+  if (!voice.on || from === voice.myId) return;
+  voicePlay(from, data);
 });
 
+connection.on('voice-signal', (raw) => {
+  let message;
+  try { message = JSON.parse(raw); } catch (error) { return; }
+  if (!message || !message.type) return;
+  if (!voice.on) {
+    if (message.type === 'ready') {
+      const button = $('voice-btn');
+      if (button) button.classList.add('pulse');
+      toast('Someone opened the mic. Press the mic to talk with them.');
+    }
+    return;
+  }
+  if (message.type === 'ready' && message.from) voiceSend({ type: 'ready-ack' });
+});
+
+setInterval(() => { if (voice.on) voiceUpdate(); }, 2000);
+
 $('voice-btn').onclick = voiceToggle;
+
+/* ============================================================= reactions */
+// Everyone in the room can throw an emoji; it floats up the screen for all of us.
+
+const REACTION_SET = ['🔥', '😂', '😱', '👏', '💀', '❤️', '🤯', '🎯'];
+let pendingSeatRequest = null;
+
+function buildReactionBar() {
+  const bar = $('reaction-bar');
+  if (!bar) return;
+  bar.innerHTML = REACTION_SET.map((emoji) => '<button type="button">' + emoji + '</button>').join('');
+  bar.querySelectorAll('button').forEach((button) => {
+    button.addEventListener('click', () => {
+      connection.invoke('React', button.textContent).catch(() => {});
+      sound.click();
+    });
+  });
+}
+
+function floatReaction(who, emoji) {
+  const layer = $('reactions-layer');
+  if (!layer) return;
+  const node = document.createElement('div');
+  node.className = 'float-emoji';
+  node.style.left = (12 + Math.random() * 70) + '%';
+  node.innerHTML = '<span class="who"></span>' + emoji;
+  node.querySelector('.who').textContent = who;
+  layer.appendChild(node);
+  setTimeout(() => node.remove(), 2700);
+}
+
+connection.on('reaction', (who, emoji) => floatReaction(who, emoji));
+
+connection.on('role', (symbol, name) => {
+  app.me = symbol;
+  app.watching = symbol === 'S';
+  if (name) app.name = name;
+  if (app.room) renderRoom(app.room);
+  toast(symbol === 'S' ? 'You are watching now.' : 'You are playing now.');
+});
+
+connection.on('seat-request', (watcherId, name) => {
+  pendingSeatRequest = watcherId;
+  const prompt = $('seat-prompt');
+  const text = $('seat-prompt-text');
+  if (text) text.textContent = name + ' wants to take over your seat. Swap?';
+  if (prompt) prompt.classList.remove('hidden');
+});
+
+connection.on('seat-cancel', () => {
+  pendingSeatRequest = null;
+  const prompt = $('seat-prompt');
+  if (prompt) prompt.classList.add('hidden');
+});
+
+connection.on('seat-answer', (accepted, name) => {
+  toast(accepted ? 'The seat is yours.' : (name || 'The player') + ' is staying in the game.');
+});
 
 /* ================================================================= wiring */
 
@@ -1062,6 +1138,24 @@ $('btn-sound').onclick = () => {
 
 $('leave-btn').onclick = async () => { voiceStop(); await connection.invoke('LeaveRoom'); showLobby(); };
 $('victory-leave').onclick = async () => { voiceStop(); await connection.invoke('LeaveRoom'); showLobby(); };
+
+$('ask-seat').onclick = async () => {
+  await connection.invoke('AskSeat');
+  toast('Asked both players. First one to accept swaps with you.');
+};
+
+$('seat-yes').onclick = async () => {
+  if (!pendingSeatRequest) return;
+  await connection.invoke('AnswerSeat', pendingSeatRequest, true);
+  pendingSeatRequest = null;
+  $('seat-prompt').classList.add('hidden');
+};
+
+$('seat-no').onclick = async () => {
+  if (pendingSeatRequest) await connection.invoke('AnswerSeat', pendingSeatRequest, false);
+  pendingSeatRequest = null;
+  $('seat-prompt').classList.add('hidden');
+};
 
 $('restart-btn').onclick = async () => {
   app.selected = null;
@@ -1125,4 +1219,64 @@ document.addEventListener('keydown', (e) => {
 
   const room = new URLSearchParams(location.search).get('room');
   if (room) $('code-input').value = room.toUpperCase();
+
+  // the terminal menu (menu.html) hands off with ?game=<id>&name=<player>:
+  // open the suite straight into that game
+  const params = new URLSearchParams(location.search);
+  const wanted = params.get('game');
+  if (wanted !== null && wanted !== '') {
+    const picked = app.games.find((game) => String(game.id) === String(wanted));
+    const who = (params.get('name') || '').trim();
+    if (who) $('name-input').value = who;
+    if (picked) {
+      $('home').classList.add('hidden');
+      $('lobby').classList.remove('hidden');
+      openGame(picked);
+    }
+  }
+})();
+
+// the emoji row is built once everything above exists
+buildReactionBar();
+
+/* ==================================================================== home */
+
+function showHome() {
+  $('home').classList.remove('hidden');
+  $('lobby').classList.add('hidden');
+  $('room').classList.add('hidden');
+  $('settings').classList.add('hidden');
+  $('themes').classList.add('hidden');
+  window.scrollTo({ top: 0 });
+}
+
+$('home-start').onclick = () => {
+  $('home').classList.add('hidden');
+  $('lobby').classList.remove('hidden');
+  window.scrollTo({ top: 0 });
+};
+
+$('home-settings').onclick = openSettings;
+
+// hover a face, learn the name
+(function crewHover() {
+  const tip = $('crew-tip');
+  const crew = $('crew');
+  if (!tip || !crew) return;
+  crew.querySelectorAll('.crew-hot').forEach((hot) => {
+    const show = () => {
+      tip.textContent = hot.dataset.name;
+      const crewBox = crew.getBoundingClientRect();
+      const box = hot.getBoundingClientRect();
+      tip.style.left = (box.left - crewBox.left + box.width / 2) + 'px';
+      tip.style.top = (box.top - crewBox.top) + 'px';
+      tip.classList.remove('hidden');
+    };
+    const hide = () => tip.classList.add('hidden');
+    hot.addEventListener('mouseenter', show);
+    hot.addEventListener('mousemove', show);
+    hot.addEventListener('focus', show);
+    hot.addEventListener('mouseleave', hide);
+    hot.addEventListener('blur', hide);
+  });
 })();
